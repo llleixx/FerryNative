@@ -1,0 +1,10 @@
+/target/
+/dist/
+*.exe
+*.pdb
+*.zip
+*.log
+*.db*
+.env*
+/daemon.json
+/config.json
