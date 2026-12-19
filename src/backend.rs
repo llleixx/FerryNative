@@ -309,12 +309,13 @@ pub enum Reply {
     Transfers(Vec<pb::Transfer>),
     Applied(u64),
     Sent,
+    SendResult(String, String),
     Notice(&'static str),
     Error(&'static str),
     Code(pb::CreatePairingCodeResponse),
     Pair(pb::Device),
 }
-fn explain(err: Status) -> &'static str {
+pub(crate) fn explain(err: Status) -> &'static str {
     use tonic::Code::*;
     match err.code() {
         NotFound => "未找到对应记录或设备，请刷新",
@@ -368,7 +369,13 @@ pub fn run(
                                     Some(DeviceChanged(peer)) if !peer.pairing_session.is_empty() => emit(Reply::Pair(peer)),
                                     Some(ClipAdded(_) | ClipUpdated(_) | ClipRemoved(_)) => dirty |= 1,
                                     Some(DeviceChanged(_) | ConfigChanged(_) | StatusChanged(_)) => dirty |= 2,
-                                    Some(TransferChanged(_) | TransferRemoved(_)) => dirty |= 4,
+                                    Some(TransferChanged(t)) => {
+                                        dirty |= 4;
+                                        if t.direction == 1 && matches!(t.status.as_str(),"done"|"declined"|"failed"|"interrupted"|"paused"){
+                                            emit(Reply::SendResult(t.device_name,t.status));
+                                        }
+                                    }
+                                    Some(TransferRemoved(_)) => dirty |= 4,
                                     _ => {}
                                 }
                             }

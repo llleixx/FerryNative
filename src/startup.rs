@@ -20,13 +20,22 @@ fn service_path() -> std::io::Result<PathBuf> {
 
 // The daemon owns the tray and a single hidden, managed Rust window.
 pub fn launch() -> Result<(), &'static str> {
+    start(true)
+}
+pub fn ensure_background() -> Result<(), &'static str> {
+    if crate::platform::running() {
+        return Ok(());
+    }
+    start(false)
+}
+fn start(show: bool) -> Result<(), &'static str> {
     let service = service_path().map_err(|_| "找不到安装目录。")?;
     let mut child = Command::new(&service)
         .current_dir(service.parent().unwrap())
         .spawn()
         .map_err(|_| "无法启动同目录的 FerryNative.Service.exe，请修复安装。")?;
     for i in 0..200 {
-        if crate::platform::existing() {
+        if (show && crate::platform::existing()) || (!show && crate::platform::running()) {
             return Ok(());
         }
         if i >= 24 && matches!(child.try_wait(), Ok(Some(_))) {

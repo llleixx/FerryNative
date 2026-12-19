@@ -6,7 +6,7 @@ $dist = Join-Path $repo 'dist'
 $build = Join-Path $dist ([guid]::NewGuid().ToString('N').Substring(0,8))
 $payload = Join-Path $build 'payload'
 $upstream = Join-Path $build 'pasteferry'
-$tag = 'v0.2.0'
+$tag = 'v0.2.3'
 $rev = '15653cb7841d4519bd912a9071be520d372c3307'
 $msi = Join-Path $dist "FerryNative-$tag-windows-x64.msi"
 $src = Join-Path $dist "FerryNative-$tag-backend-source.zip"
@@ -22,10 +22,12 @@ try {
     if (!$env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $build 'target' }
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
     $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$repo=/source", "--remap-path-prefix=$cargoHome=/cargo", "--remap-path-prefix=$env:CARGO_TARGET_DIR=/target") -join [char]31
-    cargo test --release --locked
-    cargo build --locked --release
+    cargo test --workspace --release --locked
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "$PSScriptRoot\menu-tests.ps1"
+    cargo build --workspace --locked --release
     Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR\release\ferry-native.exe" -Destination "$payload\FerryNative.exe"
 
+    Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR\release\ferry_explorer.dll" -Destination "$payload\FerryNative.Menu.0.2.2.dll"
     git -c core.autocrlf=false clone --quiet --branch v2.17.0 --depth 1 https://github.com/baiyuze/pasteferry.git $upstream
     if ((git -C $upstream rev-parse HEAD) -ne $rev) { throw 'Unexpected upstream commit' }
     git -C $upstream apply --index "$PSScriptRoot\pasteferry.patch"

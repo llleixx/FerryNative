@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="FerryNative" Manufacturer="FerryNative" Version="0.2.0" Language="2052" Codepage="65001"
+  <Package Name="FerryNative" Manufacturer="FerryNative" Version="0.2.3" Language="2052" Codepage="65001"
            Scope="perUser" InstallerVersion="500" UpgradeCode="28DFA2BD-8043-4C84-ADF2-4B111DF06BCD">
     <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 FerryNative。" Schedule="afterInstallExecute"/>
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
@@ -20,6 +20,27 @@
             <File Id="Service" Source="$(var.Payload)\FerryNative.Service.exe"/>
             <RegistryValue Root="HKCU" Key="Software\FerryNative" Name="Service" Type="string" Value="[ProductVersion]" KeyPath="yes"/>
           </Component>
+          <!-- One command for files, directories and mixed selections. Version
+               the DLL path so upgrades do not overwrite a DLL loaded by Explorer. -->
+          <Component Id="MenuPackage" Guid="0F161739-A9EF-4C16-9780-7CBB95AB1352" Bitness="always64">
+            <File Id="MenuMsix" Source="$(var.Source)\FerryNative.Menu.msix"/>
+            <RegistryValue Root="HKCU" Key="Software\FerryNative" Name="MenuPackage" Value="[#MenuMsix]" Type="string" KeyPath="yes"/>
+          </Component>
+          <Component Id="ExplorerMenu" Guid="02B6A18A-5310-4105-A624-9359E2880D3E" Bitness="always64">
+            <File Id="MenuDll" Source="$(var.Payload)\FerryNative.Menu.0.2.2.dll"/>
+            <RegistryKey Root="HKCU" Key="Software\Classes\CLSID\{23523CD2-5A1C-4562-8A5B-59D939B9A8B1}\InprocServer32">
+              <RegistryValue Value="[#MenuDll]" Type="string" KeyPath="yes"/>
+              <RegistryValue Name="ThreadingModel" Value="Apartment" Type="string"/>
+            </RegistryKey>
+            <RegistryKey Root="HKCU" Key="Software\Classes\AllFilesystemObjects\shell\FerryNative">
+              <RegistryValue Name="MUIVerb" Value="通过 FerryNative 发送" Type="string"/>
+              <RegistryValue Name="ExplorerCommandHandler" Value="{23523CD2-5A1C-4562-8A5B-59D939B9A8B1}" Type="string"/>
+              <RegistryValue Name="MultiSelectModel" Value="Player" Type="string"/>
+              <RegistryValue Name="Icon" Value="[#Client],0" Type="string"/>
+            </RegistryKey>
+            <RemoveFile Id="MenuCache" Name="FerryNative.devices.json" On="uninstall"/>
+            <RemoveFile Id="MenuTemp" Name="FerryNative.devices.tmp" On="uninstall"/>
+          </Component>
           <Component Id="Notices" Guid="4B887B75-EA24-4529-9C8D-3AC956FA0673">
             <File Id="License" Source="$(var.Payload)\LICENSE.txt"/>
             <File Id="ThirdParty" Source="$(var.Payload)\THIRD-PARTY.txt"/>
@@ -31,14 +52,53 @@
     <StandardDirectory Id="ProgramMenuFolder"/>
     <StandardDirectory Id="StartupFolder"/>
     <Feature Id="App" Title="FerryNative">
-      <ComponentRef Id="Frontend"/><ComponentRef Id="Backend"/><ComponentRef Id="Notices"/>
+      <ComponentRef Id="MenuPackage"/>
+      <ComponentRef Id="ExplorerMenu"/><ComponentRef Id="Frontend"/><ComponentRef Id="Backend"/><ComponentRef Id="Notices"/>
     </Feature>
     <ui:WixUI Id="WixUI_Minimal"/>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.Payload)\License.rtf"/>
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="启动 FerryNative"/>
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
     <CustomAction Id="LaunchFrontend" FileRef="Client" ExeCommand="" Execute="immediate" Return="asyncNoWait" Impersonate="yes"/>
+    <Property Id="FERRY_BUILD" Secure="yes">
+      <RegistrySearch Id="WindowsBuildNumber" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Bitness="always64"/>
+    </Property>
+    <Property Id="FERRY_MENU" Secure="yes"/>
+    <Property Id="FERRY_START" Secure="yes"/>
+    <Property Id="FERRY_CHOICES" Secure="yes"/>
+    <!-- Defaults live in the interactive sequence only. Unchecked boxes remain empty in execute. -->
+    <SetProperty Id="FERRY_MENU" Value="1" Before="FerryOptionsDlg" Sequence="ui" Condition="NOT Installed AND FERRY_BUILD &gt;= 22000 AND NOT FERRY_MENU"/>
+    <SetProperty Id="FERRY_START" Value="1" Before="FerryOptionsDlg" Sequence="ui" Condition="NOT Installed AND NOT FERRY_START"/>
+    <CustomAction Id="ApplyOptions" FileRef="Client" ExeCommand='--setup-options "menu=[FERRY_MENU]" "login=[FERRY_START]"' Execute="immediate" Return="ignore" Impersonate="yes"/>
+    <CustomAction Id="RemoveMenu" FileRef="Client" ExeCommand="--remove-menu" Execute="immediate" Return="ignore" Impersonate="yes"/>
+    <CustomAction Id="RemoveMenuQuiet" FileRef="Client" ExeCommand="--remove-menu-silent" Execute="immediate" Return="ignore" Impersonate="yes"/>
+    <InstallExecuteSequence>
+      <Custom Action="ApplyOptions" After="InstallFinalize" Condition='NOT Installed AND NOT REMOVE AND UILevel = 5 AND FERRY_CHOICES = "1"'/>
+      <Custom Action="RemoveMenu" Before="RemoveFiles" Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UILevel &gt; 2'/>
+      <Custom Action="RemoveMenuQuiet" Before="RemoveFiles" Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND UILevel &lt;= 2'/>
+    </InstallExecuteSequence>
+    <InstallUISequence>
+      <Show Dialog="FerryOptionsDlg" Before="WelcomeEulaDlg" Condition="NOT Installed"/>
+    </InstallUISequence>
     <UI>
+      <Dialog Id="FerryOptionsDlg" Width="370" Height="270" Title="FerryNative 安装程序">
+        <Control Id="Title" Type="Text" X="22" Y="18" Width="325" Height="22" Text="{\WixUI_Font_Title}安装选项"/>
+        <Control Id="Line" Type="Line" X="0" Y="48" Width="370" Height="0"/>
+        <Control Id="Menu" Type="CheckBox" X="22" Y="62" Width="330" Height="20" Property="FERRY_MENU" CheckBoxValue="1"
+                 Text="启用 Windows 11 一级右键菜单（需要管理员授权）" DisableCondition="NOT FERRY_BUILD OR FERRY_BUILD &lt; 22000"/>
+        <Control Id="MenuInfo" Type="Text" X="35" Y="86" Width="312" Height="46"
+                 Text="首次启用会将菜单专用证书加入本机所有账户的“受信任的人”。取消授权仍可通过“显示更多选项”发送。"/>
+        <Control Id="Login" Type="CheckBox" X="22" Y="143" Width="330" Height="20" Property="FERRY_START" CheckBoxValue="1" Text="开机自启动"/>
+        <Control Id="LoginInfo" Type="Text" X="35" Y="167" Width="312" Height="36" Text="登录当前 Windows 账户后在后台启动，不打开主窗口。可随时在应用设置中更改。"/>
+        <Control Id="Bottom" Type="Line" X="0" Y="234" Width="370" Height="0"/>
+        <Control Id="Next" Type="PushButton" X="223" Y="243" Width="68" Height="17" Default="yes" Text="下一步(&amp;N)">
+          <Publish Property="FERRY_CHOICES" Value="1" Order="1"/>
+          <Publish Event="EndDialog" Value="Return" Order="2"/>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="299" Y="243" Width="56" Height="17" Cancel="yes" Text="取消">
+          <Publish Event="SpawnDialog" Value="CancelDlg"/>
+        </Control>
+      </Dialog>
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchFrontend"
                Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND NOT REMOVE"/>
     </UI>

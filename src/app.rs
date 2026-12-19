@@ -625,6 +625,9 @@ impl App {
             }
             Reply::Home(status, devices, cfg) => {
                 self.status = status;
+                if !self.quick {
+                    crate::share::update(&devices.peers);
+                }
                 self.fingerprint = devices.self_.unwrap_or_default().public_key_fingerprint;
                 self.peers = devices
                     .peers
@@ -695,6 +698,14 @@ impl App {
                 } else {
                     self.note = "已复制到剪贴板".into()
                 }
+            }
+            Reply::SendResult(peer, status) => {
+                let text = format!(
+                    "发往 {} 的文件{}",
+                    crate::share_types::label(&peer),
+                    task_name(&status)
+                );
+                crate::share::notify(self.h, "FerryNative", &text);
             }
             Reply::Sent => {
                 self.sending = false;
@@ -936,6 +947,10 @@ impl App {
                     }
                     return;
                 }
+                WM_TIMER if m.wParam.0 == crate::share::NOTICE_TIMER => {
+                    crate::share::clear_notice(self.h);
+                    return;
+                }
                 WM_TIMER if m.wParam.0 == 10 => {
                     let _ = KillTimer(self.h, 10);
                     self.note.clear();
@@ -1049,6 +1064,8 @@ impl App {
                 self.dispatch(m)
             }
         }
+        crate::share::clear_notice(self.h);
+        crate::share::update(&[]);
         picker.destroy();
         self.destroy();
     }

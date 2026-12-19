@@ -25,9 +25,9 @@ def collect(label, directory):
 
 
 registry = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
-tree = output(["cargo", "tree", "--locked", "--prefix", "none", "-e", "normal"])
+tree = output(["cargo", "tree", "--workspace", "--locked", "--prefix", "none", "-e", "normal"])
 for name, version in sorted(set(re.findall(r"^([\w-]+) v([\w.+-]+)", "\n".join(tree), re.M))):
-    if name != "ferry-native":
+    if name not in ("ferry-native","ferry-explorer"):
         candidates = list(registry.glob(f"*/{name}-{version}"))
         if not candidates:
             raise ValueError("Missing crate source " + name)
@@ -41,7 +41,7 @@ for entry in sorted(set(modules)):
         name, version, directory = entry.split("|")
         collect(f"{name} {version}", Path(directory))
 
-source = "https://github.com/llleixx/FerryNative/releases/tag/v0.2.0"
+source = "FerryNative 0.2.3 source archive accompanying the installer (https://github.com/llleixx/FerryNative)"
 notice = ("FerryNative | AGPL-3.0-only\nSource: " + source +
           "\nModified PasteFerry v2.17.0, copyright 2026 baiyuze. AGPL-3.0.\n"
           "https://github.com/baiyuze/pasteferry/tree/v2.17.0\n"

@@ -8,6 +8,9 @@ mod draw;
 mod picker;
 mod platform;
 mod prefs;
+mod setup;
+mod share;
+mod share_types;
 mod startup;
 mod view;
 use app::App;
@@ -18,13 +21,25 @@ use windows::Win32::{
 };
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let args_explorer = args.len() == 1 && args[0] == "--explorer-send";
     let managed = args.iter().any(|s| s == "--picker");
-    let paths: Vec<_> = args
-        .into_iter()
-        .filter(|s| std::path::Path::new(s).is_absolute() && std::path::Path::new(s).exists())
-        .collect();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if setup::handle(&args) {
+            CoUninitialize();
+            return;
+        }
+        let paths: Vec<_> = args
+            .into_iter()
+            .filter(|s| std::path::Path::new(s).is_absolute() && std::path::Path::new(s).exists())
+            .collect();
+        if args_explorer {
+            if let Err(e) = share::invoke() {
+                platform::tell(HWND::default(), e)
+            }
+            CoUninitialize();
+            return;
+        }
         if !managed && platform::existing() {
             if !paths.is_empty() {
                 platform::tell(HWND::default(), "前端已打开，请直接把文件拖入窗口。")

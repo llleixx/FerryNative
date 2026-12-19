@@ -53,6 +53,9 @@ pub fn ping(id: usize) {
         let _ = PostMessageW(HWND(id as _), DATA, WPARAM(0), LPARAM(0));
     }
 }
+pub fn running() -> bool {
+    unsafe { FindWindowW(CLASS, None).is_ok() }
+}
 pub fn existing() -> bool {
     unsafe {
         if let Ok(h) = FindWindowW(CLASS, None) {

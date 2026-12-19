@@ -1,6 +1,6 @@
 [package]
 name = "ferry-native"
-version = "0.2.0"
+version = "0.2.3"
 description = "Native Windows frontend for PasteFerry"
 repository = "https://github.com/llleixx/FerryNative"
 edition = "2021"
@@ -40,3 +40,7 @@ opt-level = "s"
 strip = true
 panic = "abort"
 codegen-units = 8
+
+[workspace]
+members = ["explorer"]
+resolver = "2"

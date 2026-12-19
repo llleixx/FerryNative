@@ -2,4 +2,5 @@
 *.ps1 text eol=crlf
 *.png binary
 *.ico binary
+*.msix binary
 *.patch -text -whitespace

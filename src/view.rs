@@ -95,7 +95,7 @@ pub fn can_send(d: &crate::pb::Device) -> bool {
         && !d.receive_disabled
         && (!d.features_known || d.receives_files)
 }
-fn task_name(s: &str) -> &str {
+pub fn task_name(s: &str) -> &str {
     match s {
         "active" => "传输中",
         "queued" => "排队中",
