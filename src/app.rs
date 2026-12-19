@@ -1,6 +1,7 @@
 use super::*;
 use backend::{Cmd, Filter, Reply};
 use platform::*;
+use prefs::{Binding, Preference};
 use view::*;
 use windows::Win32::{Graphics::Gdi::*, UI::HiDpi::*};
 
@@ -23,6 +24,12 @@ pub struct App {
     pub note: String,
     pub quick: bool,
     pub hotkey: String,
+    pub recording: bool,
+    pub autostart: bool,
+    pub original_start: bool,
+    pub bound: Option<Binding>,
+    pub mode: i32,
+    editing: bool,
     previous: HWND,
     paste_into: Option<HWND>,
     pending: bool,
@@ -53,19 +60,6 @@ impl App {
         quick: bool,
         tx: tokio::sync::mpsc::UnboundedSender<(bool, Cmd)>,
     ) -> Self {
-        let hotkey = if quick {
-            String::new()
-        } else {
-            [(VK_V, "Ctrl + Alt + V"), (VK_J, "Ctrl + Alt + J")]
-                .into_iter()
-                .find_map(|(key, s)| {
-                    RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key.0 as u32)
-                        .ok()
-                        .map(|_| s)
-                })
-                .unwrap_or("冲突 · 请用 F2")
-                .to_owned()
-        };
         Self {
             h,
             edit,
@@ -88,7 +82,13 @@ impl App {
             query: String::new(),
             note: String::new(),
             quick,
-            hotkey,
+            hotkey: "等待连接".into(),
+            recording: false,
+            autostart: false,
+            original_start: false,
+            bound: None,
+            mode: 1,
+            editing: false,
             previous: HWND::default(),
             paste_into: None,
             pending: false,
@@ -176,6 +176,8 @@ impl App {
             (draw::Area(36, 14, 480, 22), "搜索")
         } else if self.page <= FAV {
             (draw::Area(256, 96, 558, 24), "输入文字或文件名")
+        } else if self.page == SERVICE && self.mode == 3 {
+            (draw::Area(229, 339, 577, 22), "wss://example.org/signal")
         } else if self.page == DEVICES {
             (
                 draw::Area(240, 149, 317, 24),
@@ -187,8 +189,24 @@ impl App {
             return;
         };
         bare_edit(self.edit, r, hint, d, reset);
+        if reset && self.page == SERVICE {
+            let value: Vec<u16> = self
+                .cfg
+                .custom_signaling_url
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let _ = SetWindowTextW(self.edit, windows::core::PCWSTR(value.as_ptr()));
+        }
     }
     unsafe fn go(&mut self, page: usize) {
+        self.recording = false;
+        self.editing = false;
+        if page == SERVICE {
+            self.mode = self.cfg.service_mode.max(1);
+            self.autostart = startup::enabled();
+            self.original_start = startup::original_enabled();
+        }
         self.page = page;
         self.filter = if page == FAV {
             Filter::Favorites
@@ -236,6 +254,7 @@ impl App {
         self.redraw();
     }
     unsafe fn hide(&mut self) {
+        self.recording = false;
         let _ = ShowWindow(self.h, SW_HIDE);
         self.pending = false;
         self.paste_into = None;
@@ -336,9 +355,108 @@ impl App {
             }
         }
     }
+    unsafe fn update_binding(&mut self) {
+        if self.quick {
+            return;
+        }
+        let wanted =
+            Binding::parse(&self.cfg.quick_paste_hotkey).filter(|_| !self.cfg.quick_paste_disabled);
+        if self.bound.is_some() && wanted != self.bound {
+            let _ = UnregisterHotKey(self.h, 1);
+            self.bound = None;
+        }
+        self.hotkey = match wanted {
+            None if self.cfg.quick_paste_disabled => "已关闭".into(),
+            None => "格式错误".into(),
+            Some(b) if self.bound == Some(b) || b.register(self.h, 1) => {
+                self.bound = Some(b);
+                b.label()
+            }
+            Some(_) => "已占用 · 请修改".into(),
+        };
+    }
+    unsafe fn save_key(&mut self, key: Binding) {
+        self.recording = false;
+        if Some(key) != self.bound {
+            if !key.register(self.h, 2) {
+                self.note = "该组合键已被占用或由系统保留，请换一组".into();
+                return;
+            }
+            let _ = UnregisterHotKey(self.h, 2);
+        }
+        self.note = "正在保存…".into();
+        self.issue(Cmd::Save(Preference::Shortcut(key.encoded())));
+    }
     unsafe fn action(&mut self, a: Action) {
         use Action::*;
+        if !matches!(a, Record) {
+            self.recording = false;
+        }
         match a {
+            AutoStart => {
+                self.autostart = startup::enabled();
+                let result = startup::set(!self.autostart);
+                self.autostart = startup::enabled();
+                self.original_start = startup::original_enabled();
+                self.note = match result {
+                    Ok(()) => {
+                        if self.autostart {
+                            "已开启登录自启"
+                        } else {
+                            "已关闭登录自启"
+                        }
+                    }
+                    Err(msg) => msg,
+                }
+                .into();
+            }
+            Record => {
+                self.recording = !self.recording;
+                self.note = if self.recording {
+                    "请按组合键，Esc 取消"
+                } else {
+                    ""
+                }
+                .into();
+                let _ = SetFocus(self.h);
+            }
+            ResetKey => self.save_key(Binding::parse("").unwrap()),
+            Mode(mode) => {
+                self.editing = true;
+                self.note.clear();
+                if self.mode != mode {
+                    self.mode = mode;
+                    self.edit_layout(true);
+                }
+                if mode == 3 {
+                    let _ = SetFocus(self.edit);
+                }
+            }
+            SaveServer => {
+                let address = if self.mode == 3 {
+                    text(self.edit).trim().to_string()
+                } else {
+                    String::new()
+                };
+                if self.mode == 3 && !prefs::valid_server(&address) {
+                    self.note = "请输入完整的 wss:// 或 ws:// 信令地址".into();
+                } else {
+                    let question=match self.mode{
+                        2 if self.cfg.service_mode!=2=>Some("连接 PasteFerry 官方服务？\n\n服务会记录必要的接入信息。优先尝试直连，失败时可申请加密中转。已保存的自建地址会保留。"),
+                        3 if address.to_ascii_lowercase().starts_with("ws://")=>Some("该地址使用未加密的 WebSocket 信令。请确认网络和服务器可信，公网建议使用 wss://。仍要连接吗？"),
+                        3 if self.cfg.service_mode!=3 || self.cfg.custom_signaling_url!=address=>Some("连接此自建信令服务器？请确认它由你或可信的管理员维护。"),
+                        _=>None,
+                    };
+                    if question.is_none_or(|q| confirm(self.h, q)) {
+                        self.editing = false;
+                        self.issue(Cmd::Save(Preference::Network {
+                            mode: self.mode,
+                            address,
+                        }));
+                        self.note = "正在保存…".into();
+                    }
+                }
+            }
             FilterBy(tab) => self.set_filter(tab),
             Preview => {
                 self.preview = !self.preview;
@@ -426,7 +544,17 @@ impl App {
             Change(field) => {
                 if self.online {
                     let current = field.value(&self.cfg);
-                    if current
+                    if matches!(field, backend::Field::Lan) && current && self.cfg.service_mode == 1
+                    {
+                        self.note = "仅局域网模式需开启局域网发现".into();
+                    } else if current
+                        || matches!(
+                            field,
+                            backend::Field::Quick
+                                | backend::Field::CopyOnly
+                                | backend::Field::Lan
+                                | backend::Field::Stun
+                        )
                         || confirm(
                             self.h,
                             "确认重新开启该功能？剪贴板内容可能自动同步给已配对的设备。",
@@ -503,7 +631,17 @@ impl App {
                     .into_iter()
                     .filter(|p| p.pairing_session.is_empty())
                     .collect();
-                self.cfg = cfg
+                let refresh = self.page == SERVICE
+                    && !self.editing
+                    && shown
+                    && (self.mode != cfg.service_mode
+                        || self.cfg.custom_signaling_url != cfg.custom_signaling_url);
+                self.cfg = cfg;
+                if refresh {
+                    self.mode = self.cfg.service_mode.max(1);
+                    self.edit_layout(true);
+                }
+                self.update_binding();
             }
             Reply::Dirty(bits) => {
                 if bits & 2 != 0 && !self.quick {
@@ -611,6 +749,25 @@ impl App {
         self.redraw()
     }
     unsafe fn dispatch(&mut self, m: MSG) {
+        if self.recording && matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            let key = VIRTUAL_KEY(m.wParam.0 as u16);
+            match key {
+                VK_ESCAPE => {
+                    self.recording = false;
+                    self.note.clear();
+                }
+                VK_MENU | VK_CONTROL | VK_SHIFT | VK_LWIN | VK_RWIN => return,
+                _ => {
+                    if let Some(key) = Binding::capture(key.0) {
+                        self.save_key(key)
+                    } else {
+                        self.note = "请使用修饰键加字母、数字等，或单独使用功能键".into();
+                    }
+                }
+            }
+            self.redraw();
+            return;
+        }
         if self.quick
             && (m.hwnd == self.h || m.hwnd == self.edit)
             && (m.message == WM_SYSKEYDOWN || m.message == WM_KEYDOWN)
@@ -679,6 +836,10 @@ impl App {
                     self.action(Action::Use(self.selected));
                     return;
                 }
+                VK_RETURN if self.page == SERVICE && self.mode == 3 => {
+                    self.action(Action::SaveServer);
+                    return;
+                }
                 VK_RETURN if self.page == DEVICES => {
                     self.action(Action::Join);
                     return;
@@ -743,6 +904,15 @@ impl App {
                     return;
                 }
                 CHANGE => {
+                    if self.page == SERVICE
+                        && self.mode == 3
+                        && IsWindowVisible(self.h).as_bool()
+                        && text(self.edit) != self.cfg.custom_signaling_url
+                    {
+                        self.editing = true;
+                        self.note.clear();
+                        self.redraw();
+                    }
                     if self.page <= FAV && IsWindowVisible(self.h).as_bool() {
                         let v = text(self.edit);
                         if self.query != v {
@@ -787,6 +957,11 @@ impl App {
                     return;
                 }
                 LEAVE => {
+                    if self.recording {
+                        self.recording = false;
+                        self.note.clear();
+                        self.redraw();
+                    }
                     if self.quick
                         && GetForegroundWindow() != self.h
                         && IsWindowEnabled(self.h).as_bool()
@@ -853,8 +1028,14 @@ impl App {
                     }
                     self.receive(reply);
                 }
-            } else if (m.hwnd == self.h && m.message == WM_HOTKEY)
-                || (m.message == WM_KEYDOWN
+            } else if self.recording && m.message == WM_HOTKEY {
+                self.recording = false;
+                self.note = "快捷键未改变".into();
+                self.redraw();
+            } else if (m.hwnd == self.h && m.message == WM_HOTKEY && m.wParam.0 == 1)
+                || (!self.recording
+                    && !self.cfg.quick_paste_disabled
+                    && m.message == WM_KEYDOWN
                     && m.wParam.0 == VK_F2.0 as usize
                     && m.lParam.0 & (1 << 30) == 0)
             {

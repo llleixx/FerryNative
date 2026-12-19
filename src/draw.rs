@@ -337,7 +337,7 @@ mod tests {
                 .unwrap()
                 .as_secs() as i64;
             a.online = true;
-            a.hotkey = "Ctrl + Alt + V".into();
+            a.hotkey = "Alt + V".into();
             a.status.lan_enabled = true;
             a.rows = [
                 ("周五下午三点，会议室 A", 2),
@@ -362,6 +362,37 @@ mod tests {
             main.hotkey = a.hotkey.clone();
             main.online = true;
             main.status = a.status.clone();
+            let mut settings = App::new(
+                HWND::default(),
+                HWND::default(),
+                false,
+                true,
+                tokio::sync::mpsc::unbounded_channel().0,
+            );
+            settings.h = HWND(2 as _);
+            settings.quick = false;
+            settings.managed = true;
+            settings.online = true;
+            settings.hotkey = a.hotkey.clone();
+            settings.bound = crate::prefs::Binding::parse("");
+            settings.page = crate::view::SERVICE;
+            settings.mode = 3;
+            settings.cfg.service_mode = 1;
+            settings.status.lan_enabled = true;
+            settings.status.version = "2.17.0".into();
+            let targets = View::default().paint(&settings);
+            for (i, (r, _)) in targets.iter().enumerate() {
+                assert!(r.0 >= 0 && r.1 >= 0 && r.0 + r.2 <= 860 && r.1 + r.3 <= 568);
+                for (b, _) in targets.iter().skip(i + 1) {
+                    assert!(
+                        r.0 + r.2 <= b.0
+                            || b.0 + b.2 <= r.0
+                            || r.1 + r.3 <= b.1
+                            || b.1 + b.3 <= r.1,
+                        "overlapping controls {i}"
+                    );
+                }
+            }
             View::default().paint(&main);
             let hits = View::default().paint(&a);
             assert_eq!(
@@ -370,7 +401,11 @@ mod tests {
                     .count(),
                 3
             );
-            for (app, w, h, filename) in [(&a, 840, 690, "picker"), (&main, 1290, 852, "main")] {
+            for (app, w, h, filename) in [
+                (&a, 840, 690, "picker"),
+                (&main, 1290, 852, "main"),
+                (&settings, 1290, 852, "service"),
+            ] {
                 let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
                 let wic: IWICImagingFactory =
                     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -398,6 +433,13 @@ mod tests {
                     SURFACES.with(|c| c.borrow_mut().remove(&(app.h.0 as usize)).unwrap().0);
                 if app.quick {
                     frame.text(Area(36, 12, 380, 24), "搜索", 14, 0xa0a0a8);
+                } else if app.page == crate::view::SERVICE {
+                    frame.text(
+                        Area(229, 329, 575, 40),
+                        "wss://example.org/signal",
+                        15,
+                        0xa0a0a8,
+                    );
                 } else {
                     frame.text(Area(256, 86, 502, 40), "输入文字或文件名", 15, 0xa0a0a8);
                 }

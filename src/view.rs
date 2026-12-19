@@ -5,18 +5,25 @@ pub const SEND: usize = 2;
 pub const TASKS: usize = 3;
 pub const DEVICES: usize = 4;
 pub const SETTINGS: usize = 5;
-const PAGES: [&str; 6] = [
+pub const SERVICE: usize = 6;
+const PAGES: [&str; 7] = [
     "复制记录",
     "收藏夹",
     "发送文件",
     "传输记录",
     "我的设备",
     "同步设置",
+    "启动与服务",
 ];
 #[derive(Clone)]
 pub enum Action {
     Go(usize),
     Refresh,
+    AutoStart,
+    Record,
+    ResetKey,
+    Mode(i32),
+    SaveServer,
     Use(usize),
     Star(usize),
     Choose,
@@ -304,6 +311,134 @@ impl View {
         }
         self.peer_rows(app, 248, false);
     }
+    fn toggle(&mut self, x: i32, y: i32, on: bool, action: Action) {
+        self.screen
+            .fill(Area(x, y, 40, 22), 11, if on { BRAND } else { 0xc3c4c8 });
+        self.screen
+            .fill(Area(x + if on { 21 } else { 3 }, y + 3, 16, 16), 8, WHITE);
+        self.hits.push((Area(x - 8, y - 6, 56, 34), action));
+    }
+    fn service(&mut self, app: &App) {
+        use Action::*;
+        let c = &app.cfg;
+        self.screen
+            .text(Area(214, 70, 150, 34), "登录时启动", 14, INK);
+        self.screen.text(
+            Area(354, 70, 417, 34),
+            if app.original_start {
+                "原版已设置自启，请先在原版关闭"
+            } else {
+                "仅在当前账户登录时后台运行"
+            },
+            13,
+            MUTED,
+        );
+        self.toggle(783, 76, app.autostart, AutoStart);
+        self.screen
+            .text(Area(214, 111, 148, 34), "快捷粘贴", 14, INK);
+        let label = if app.recording {
+            "按下组合键…".to_string()
+        } else if app.bound.is_none() && !c.quick_paste_disabled {
+            let wanted = crate::prefs::Binding::parse(&c.quick_paste_hotkey)
+                .map(|x| x.label())
+                .unwrap_or_default();
+            format!("{}  {}", wanted, app.hotkey)
+        } else {
+            app.hotkey.clone()
+        };
+        self.screen.text(Area(354, 111, 245, 34), label, 13, INK);
+        if !c.quick_paste_disabled {
+            self.button(
+                Area(599, 113, 68, 30),
+                if app.recording { "取消" } else { "修改" },
+                false,
+                Record,
+            );
+            self.button(Area(675, 113, 87, 30), "恢复默认", false, ResetKey);
+        }
+        self.toggle(783, 117, !c.quick_paste_disabled, Change(Field::Quick));
+        self.screen.text(Area(214, 152, 146, 34), "仅复制", 14, INK);
+        self.screen
+            .text(Area(354, 152, 392, 34), "选中记录后不自动粘贴", 13, MUTED);
+        self.toggle(783, 158, c.quick_paste_copy_only, Change(Field::CopyOnly));
+        self.screen.fill(Area(214, 200, 614, 1), 0, 0xe8e8eb);
+        self.screen
+            .text(Area(214, 211, 163, 36), "连接方式", -16, INK);
+        let state = match c.service_mode {
+            2 => "官方服务",
+            3 => "自建服务",
+            _ => "仅局域网",
+        };
+        let status = if !app.online {
+            "后台未连接"
+        } else if app.status.signaling_connected {
+            "信令已连接"
+        } else if c.service_mode > 1 {
+            "信令未连接"
+        } else if app.status.lan_enabled {
+            "发现已开启"
+        } else {
+            "发现已关闭"
+        };
+        self.screen.right(
+            Area(408, 211, 415, 36),
+            format!("当前  {state}   ·   {status}"),
+            13,
+            MUTED,
+        );
+        for (i, label) in ["仅局域网", "官方服务", "自建服务"].into_iter().enumerate() {
+            let id = i as i32 + 1;
+            self.button(
+                Area(214 + i as i32 * 129, 254, 119, 34),
+                label,
+                app.mode == id,
+                Mode(id),
+            );
+        }
+        self.button(Area(713, 254, 110, 34), "保存连接", true, SaveServer);
+        if app.mode == 3 {
+            self.screen.text(
+                Area(214, 297, 605, 29),
+                "信令地址    两端使用同一服务器，公网建议使用 wss://",
+                13,
+                MUTED,
+            );
+            self.screen.fill(Area(214, 330, 609, 39), 5, 0xdfdfe3);
+            self.screen.fill(Area(215, 331, 607, 37), 4, WHITE);
+            self.hits.push((Area(214, 330, 609, 39), Focus));
+        } else {
+            self.screen.text(
+                Area(214, 300, 608, 38),
+                if app.mode == 2 {
+                    "通过 PasteFerry 官方服务协助直连，必要时使用加密中转。"
+                } else {
+                    "在同一网络发现设备并直连，不使用跨网信令服务。"
+                },
+                13,
+                MUTED,
+            );
+        }
+        self.screen
+            .text(Area(214, 385, 430, 34), "局域网发现", 14, INK);
+        self.toggle(783, 391, !c.lan_disabled, Change(Field::Lan));
+        self.screen.text(
+            Area(214, 427, 520, 34),
+            "仅使用自建 STUN 探测网络出口",
+            14,
+            INK,
+        );
+        self.toggle(783, 433, c.only_own_stun, Change(Field::Stun));
+        self.screen.text(
+            Area(214, 477, 608, 30),
+            format!(
+                "FerryNative {}     ·     PasteFerry 核心 {}",
+                env!("CARGO_PKG_VERSION"),
+                app.status.version
+            ),
+            12,
+            MUTED,
+        );
+    }
     fn settings(&mut self, app: &App) {
         for (i, (name, desc, key)) in [
             (
@@ -431,7 +566,7 @@ impl View {
             let f = &mut self.screen;
             f.fill(Area(0, 0, 182, 568), 0, NAV);
             f.fill(Area(181, 0, 1, 568), 0, 0xe9e9eb);
-            f.text(Area(24, 16, 144, 42), "隔空贴", -18, INK);
+            f.text(Area(24, 16, 144, 42), "FerryNative", -17, INK);
             for (idx, page) in PAGES.iter().enumerate() {
                 let a = Area(10, 78 + idx as i32 * 43, 162, 38);
                 let selected = app.page == idx;
@@ -441,6 +576,7 @@ impl View {
                 }
                 let icon = [
                     '\u{e81c}', '\u{e734}', '\u{e724}', '\u{e8ab}', '\u{e772}', '\u{e713}',
+                    '\u{e774}',
                 ][idx];
                 f.icon(
                     Area(18, a.1, 32, 38),
@@ -497,6 +633,7 @@ impl View {
                 SEND => self.send(app),
                 DEVICES => self.devices(app),
                 SETTINGS => self.settings(app),
+                SERVICE => self.service(app),
                 TASKS => self.tasks(app),
                 _ => self.history(app),
             }

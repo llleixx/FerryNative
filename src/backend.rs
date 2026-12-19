@@ -164,6 +164,18 @@ impl Connection {
                     "已拒绝配对"
                 }
             }
+            Save(setting) => {
+                let status = get!(get_status, pb::Empty {});
+                if status.version.trim_start_matches('v') != "2.17.0" {
+                    return Err(Status::failed_precondition("version"));
+                }
+                let mut cfg = get!(get_config, pb::Empty {});
+                if !setting.apply(&mut cfg) {
+                    return Err(Status::invalid_argument("setting"));
+                }
+                get!(update_config, cfg);
+                "已保存设置"
+            }
             Change(field, expected) => {
                 let status = get!(get_status, pb::Empty {});
                 if status.version.trim_start_matches('v') != "2.17.0" {
@@ -189,6 +201,10 @@ pub enum Field {
     Files,
     Auto,
     Receive,
+    Quick,
+    CopyOnly,
+    Lan,
+    Stun,
     Peer(String),
 }
 impl Field {
@@ -200,6 +216,10 @@ impl Field {
             Self::Files => c.sync_file,
             Self::Auto => !c.realtime_sync_disabled,
             Self::Receive => !c.receive_disabled,
+            Self::Quick => !c.quick_paste_disabled,
+            Self::CopyOnly => c.quick_paste_copy_only,
+            Self::Lan => !c.lan_disabled,
+            Self::Stun => c.only_own_stun,
             Self::Peer(id) => !c.sync_disabled_peers.contains(id),
         }
     }
@@ -211,6 +231,10 @@ impl Field {
             Self::Files => c.sync_file = b,
             Self::Auto => c.realtime_sync_disabled = !b,
             Self::Receive => c.receive_disabled = !b,
+            Self::Quick => c.quick_paste_disabled = !b,
+            Self::CopyOnly => c.quick_paste_copy_only = b,
+            Self::Lan => c.lan_disabled = !b,
+            Self::Stun => c.only_own_stun = b,
             Self::Peer(id) => {
                 c.sync_disabled_peers.retain(|x| x != id);
                 if !b {
@@ -273,6 +297,7 @@ pub enum Cmd {
     Join(String, String),
     Confirm(String, bool),
     Change(Field, bool),
+    Save(crate::prefs::Preference),
 }
 pub enum Reply {
     Online,
@@ -422,6 +447,21 @@ mod tests {
         };
         assert!(!favs.is_empty());
         conn.request(Cmd::Transfers).await.unwrap();
+        let key = cfg.quick_paste_hotkey.clone();
+        conn.request(Cmd::Save(crate::prefs::Preference::Shortcut(
+            "ctrl+alt+f8".into(),
+        )))
+        .await
+        .unwrap();
+        let Reply::Home(_, _, after) = conn.request(Cmd::Home).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(after.quick_paste_hotkey, "ctrl+alt+f8");
+        assert_eq!(after.custom_signaling_url, cfg.custom_signaling_url);
+        assert_eq!(after.service_mode, cfg.service_mode);
+        conn.request(Cmd::Save(crate::prefs::Preference::Shortcut(key)))
+            .await
+            .unwrap();
         conn.request(Cmd::Change(Field::Rich, cfg.sync_html))
             .await
             .unwrap();

@@ -7,6 +7,8 @@ mod backend;
 mod draw;
 mod picker;
 mod platform;
+mod prefs;
+mod startup;
 mod view;
 use app::App;
 use windows::Win32::{
@@ -23,10 +25,17 @@ fn main() {
         .collect();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if platform::existing() {
+        if !managed && platform::existing() {
             if !paths.is_empty() {
                 platform::tell(HWND::default(), "前端已打开，请直接把文件拖入窗口。")
             }
+            return;
+        }
+        if !managed {
+            if let Err(message) = startup::launch() {
+                platform::tell(HWND::default(), message);
+            }
+            CoUninitialize();
             return;
         }
         match platform::create(false).and_then(|main| Ok((main, platform::create(true)?))) {

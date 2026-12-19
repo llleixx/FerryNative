@@ -22,8 +22,8 @@ pub const LEAVE: u32 = WM_APP + 17;
 pub const SCROLL: u32 = WM_APP + 18;
 pub const DPI: u32 = WM_APP + 19;
 pub const RENDER_ERROR: u32 = WM_APP + 20;
-const CLASS: PCWSTR = w!("FerryNative.Main");
-const POPUP: PCWSTR = w!("FerryNative.Picker");
+const CLASS: PCWSTR = w!("FerryNative.Desktop");
+const POPUP: PCWSTR = w!("FerryNative.Panel");
 pub const HOVER: u32 = WM_APP + 21;
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -56,6 +56,11 @@ pub fn ping(id: usize) {
 pub fn existing() -> bool {
     unsafe {
         if let Ok(h) = FindWindowW(CLASS, None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
             let _ = PostMessageW(h, SHOW, WPARAM(0), LPARAM(0));
             return true;
         }
@@ -84,7 +89,7 @@ pub unsafe fn create(quick: bool) -> Result<(HWND, HWND)> {
         lpszClassName: name,
         lpfnWndProc: Some(proc),
         hCursor: LoadCursorW(None, IDC_ARROW)?,
-        hIcon: LoadIconW(None, IDI_APPLICATION)?,
+        hIcon: LoadIconW(inst, PCWSTR(1 as *const u16))?,
         ..Default::default()
     };
     if RegisterClassW(&class) == 0 {
@@ -100,7 +105,7 @@ pub unsafe fn create(quick: bool) -> Result<(HWND, HWND)> {
         if quick {
             w!("快捷粘贴")
         } else {
-            w!("隔空贴")
+            w!("FerryNative")
         },
         if quick {
             WS_POPUP | WS_CLIPCHILDREN

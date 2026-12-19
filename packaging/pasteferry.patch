@@ -1,0 +1,167 @@
+diff --git a/client-core/cmd/pasteferryd/main.go b/client-core/cmd/pasteferryd/main.go
+index cabcda0..12d4c1c 100644
+--- a/client-core/cmd/pasteferryd/main.go
++++ b/client-core/cmd/pasteferryd/main.go
+@@ -654,10 +654,10 @@ func run(dataDir string, headless bool) error {
+ 	go collector.Run(ctx)
+ 
+ 	// 快捷粘贴窗口（Windows、Linux 上由这里拉起，Mac 上由 LaunchAgent），见 quickpaste.go
+-	quickPaste := newQuickPasteRunner(ctx, dataDir == "" && !headless, !cfg.QuickPasteDisabled)
++	// FerryNative uses one managed process for settings and the optional picker.
++	newQuickPasteRunner(ctx, dataDir == "" && !headless, true)
+ 
+ 	// 改了服务器地址要立即重连，否则用户得重启 daemon 才生效
+-	var updater *update.Service
+ 	saveCfgAndApply := func(c config.Config) error {
+ 		prev := loadCfg()
+ 		if err := saveCfg(c); err != nil {
+@@ -703,15 +703,9 @@ func run(dataDir string, headless bool) error {
+ 			case statusDirty <- struct{}{}:
+ 			default:
+ 			}
+-			if updater != nil && c.UpdateChannel == "beta" && prev.UpdateChannel != "beta" {
+-				go func() {
+-					_, _ = updater.Check(ctx)
+-				}()
+-			}
+ 		}
+ 		// 快捷窗口据此重新注册快捷键、换语言；关掉快捷粘贴时它自己退出
+ 		hub.Publish(rpc.EventConfigChanged(rpc.ConfigToProto(c)))
+-		quickPaste.SetEnabled(!c.QuickPasteDisabled)
+ 		return nil
+ 	}
+ 
+@@ -745,12 +739,7 @@ func run(dataDir string, headless bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	updater = newUpdater(paths.Root, loadCfg, func() {
+-		select {
+-		case statusDirty <- struct{}{}:
+-		default:
+-		}
+-	})
++	// Desktop updates are distributed separately by FerryNative.
+ 	deps := rpc.Deps{
+ 		Store:                    db,
+ 		Themes:                   theme.NewStore(paths),
+@@ -833,11 +822,7 @@ func run(dataDir string, headless bool) error {
+ 			return watcher.Read(ctx)
+ 		}, pasteDir: filepath.Join(paths.Root, "paste")},
+ 	}
+-	wireUpdater(&deps, updater)
+ 	srv := rpc.NewServer(deps, hub, token)
+-	if updater != nil {
+-		go updater.Run(ctx)
+-	}
+ 
+ 	// 信令连接与在线对端数的变化推给 UI。Subscribe 只在建立订阅时推一次状态，
+ 	// 没有这里的话，UI 会一直停留在它打开那一刻的连接状态。
+@@ -884,7 +869,7 @@ func run(dataDir string, headless bool) error {
+ 	// 托盘属于后台服务：关掉界面后仍能打开它。独立数据目录用于测试，
+ 	// 不创建托盘，避免与用户正在运行的实例混在一起。
+ 	trayLanguage = func() string { return loadCfg().Language }
+-	trayWebShare = func() bool { return web.Status().GetListening() }
++	trayWebShare = func() bool { return false }
+ 	trayNavigate = hub.Navigate
+ 	stopTray := startTray(ctx, cancel, dataDir == "" && !headless)
+ 	defer stopTray()
+diff --git a/client-core/cmd/pasteferryd/quickpaste_windows.go b/client-core/cmd/pasteferryd/quickpaste_windows.go
+index 5aed6ed..193ff56 100644
+--- a/client-core/cmd/pasteferryd/quickpaste_windows.go
++++ b/client-core/cmd/pasteferryd/quickpaste_windows.go
+@@ -13,13 +13,13 @@ import (
+ 	"golang.org/x/sys/windows"
+ )
+ 
+-// 界面程序 PasteFerry.exe 与后台服务在同一个文件夹。
++// 界面程序 FerryNative.exe 与后台服务在同一个文件夹。
+ func pickerExecutable() string {
+ 	exe, err := os.Executable()
+ 	if err != nil {
+ 		return ""
+ 	}
+-	return filepath.Join(filepath.Dir(exe), "PasteFerry.exe")
++	return filepath.Join(filepath.Dir(exe), "FerryNative.exe")
+ }
+ 
+ func pickerAttr() *syscall.SysProcAttr { return nil }
+diff --git a/client-core/cmd/pasteferryd/tray_windows.go b/client-core/cmd/pasteferryd/tray_windows.go
+index c058e27..05e9761 100644
+--- a/client-core/cmd/pasteferryd/tray_windows.go
++++ b/client-core/cmd/pasteferryd/tray_windows.go
+@@ -111,7 +111,7 @@ func startTray(ctx context.Context, quit context.CancelFunc, enabled bool) func(
+ 	if err != nil {
+ 		return func() {}
+ 	}
+-	uiPath := filepath.Join(filepath.Dir(exe), "PasteFerry.exe")
++	uiPath := filepath.Join(filepath.Dir(exe), "FerryNative.exe")
+ 	if _, err := os.Stat(uiPath); err != nil {
+ 		return func() {} // 单独运行源码构建的 daemon，没有可打开的界面
+ 	}
+@@ -143,7 +143,7 @@ func runTray(ctx context.Context, uiPath string, quit context.CancelFunc) error
+ 	t := &windowsTray{uiPath: uiPath, quit: quit}
+ 	activeTray = t
+ 	defer func() { activeTray = nil }()
+-	title, _ := windows.UTF16PtrFromString("PasteFerry Tray")
++	title, _ := windows.UTF16PtrFromString("FerryNative Tray")
+ 	hwnd, _, err := trayCreateWindow.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)),
+ 		0, 0, 0, 0, 0, 0, 0, instance, 0)
+ 	if hwnd == 0 {
+@@ -156,7 +156,7 @@ func runTray(ctx context.Context, uiPath string, quit context.CancelFunc) error
+ 		// 稳定 GUID 保留用户的托盘显示偏好，也能清掉崩溃前遗留的图标。
+ 		GUID: windows.GUID{Data1: 0x33e590c2, Data2: 0x9bfd, Data3: 0x47a3,
+ 			Data4: [8]byte{0xae, 0x76, 0x84, 0x2b, 0xef, 0xa2, 0xf6, 0xca}}}
+-	tip, _ := windows.UTF16FromString("PasteFerry · 后台同步正在运行")
++	tip, _ := windows.UTF16FromString("FerryNative · 后台同步正在运行")
+ 	copy(t.data.Tip[:], tip)
+ 	path, _ := windows.UTF16PtrFromString(uiPath)
+ 	trayExtractIcon.Call(uintptr(unsafe.Pointer(path)), 0, 0, uintptr(unsafe.Pointer(&t.data.Icon)), 1)
+@@ -223,7 +223,7 @@ func (t *windowsTray) showMenu() {
+ 		return
+ 	}
+ 	defer trayDestroyMenu.Call(menu)
+-	openLabel, quitLabel := trayLabels(trayLanguage())
++	openLabel, quitLabel := "打开 FerryNative", "退出 FerryNative"
+ 	open, _ := windows.UTF16PtrFromString(openLabel)
+ 	exit, _ := windows.UTF16PtrFromString(quitLabel)
+ 	trayAppendMenu.Call(menu, 0, trayOpenCommand, uintptr(unsafe.Pointer(open)))
+@@ -247,12 +247,6 @@ func (t *windowsTray) showMenu() {
+ 		trayNavigate("webshare")
+ 		t.openUI()
+ 	case trayQuitCommand:
+-		class, _ := windows.UTF16PtrFromString("FLUTTER_RUNNER_WIN32_WINDOW")
+-		title, _ := windows.UTF16PtrFromString("PasteFerry")
+-		if hwnd, _, _ := trayFindWindow.Call(uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title))); hwnd != 0 {
+-			trayPostMessage.Call(hwnd, 0x8000+87, 0, 0)
+-			return // The UI confirms active transfers and stops all helpers.
+-		}
+ 		t.quit() // 正常退出码 0：守护进程也退出，不会误当成崩溃再拉起
+ 	}
+ }
+diff --git a/client-core/internal/config/config.go b/client-core/internal/config/config.go
+index 8fe038e..eb7a7b3 100644
+--- a/client-core/internal/config/config.go
++++ b/client-core/internal/config/config.go
+@@ -531,6 +531,8 @@ func Load(p Paths) (Config, error) {
+ 	data, err := os.ReadFile(p.Config)
+ 	if os.IsNotExist(err) {
+ 		c := Default()
++		c.SyncFile = false // Only on first run. Existing preferences are preserved.
++		c.ServiceMode = "lan"
+ 		if err := Save(p, c); err != nil {
+ 			return c, err
+ 		}
+diff --git a/client-core/internal/notifications/notifications.go b/client-core/internal/notifications/notifications.go
+index 2eab86c..df874bb 100644
+--- a/client-core/internal/notifications/notifications.go
++++ b/client-core/internal/notifications/notifications.go
+@@ -286,7 +286,7 @@ func OpenUI() error {
+ 		}
+ 		cmd = exec.Command("/usr/bin/open", app)
+ 	case "windows":
+-		cmd = exec.Command(filepath.Join(filepath.Dir(exe), "PasteFerry.exe"))
++		cmd = exec.Command(filepath.Join(filepath.Dir(exe), "FerryNative.exe"))
+ 	default:
+ 		cmd = exec.Command(filepath.Join(filepath.Dir(exe), "pasteferry"))
+ 	}
